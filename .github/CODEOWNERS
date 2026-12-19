@@ -1,0 +1,6 @@
+# The city maintainer reviews every change to these paths.
+# A pattern without a leading slash matches at any depth.
+/.github/     @AFKprojects
+AGENTS.md     @AFKprojects
+/tasks/       @AFKprojects
+acceptance/   @AFKprojects
