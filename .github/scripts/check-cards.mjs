@@ -1,8 +1,9 @@
 // Checks the task cards in tasks/ and their acceptance tests. Usage: node .github/scripts/check-cards.mjs
 //
+// tasks/ may hold only card files like NB-01.md, so no other file there can look like a card.
 // Every card must have allowed paths inside its project, a risk level, existing dependencies without
 // cycles and at least one acceptance test in an acceptance/ folder. Each card owns its files: no two
-// cards share an allowed path. A card's files are its allowed paths outside tests/, and its acceptance
+// cards share an allowed path, not even one that differs only in letter case. A card's files are its allowed paths outside tests/, and its acceptance
 // tests must watch exactly those. The acceptance tests of a card whose files do not exist yet must all
 // fail, so a card cannot count as done before someone does it. A card whose files exist must pass
 // every one of its tests by name: the checker lists them first without running any code under test,
@@ -11,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CARD_FILE_NAME, filesOutsideTests, isMaintainerPath, parseCard, unportableName } from './cards.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const RISKS = ['LOW', 'MEDIUM', 'HIGH'];
@@ -20,63 +22,21 @@ const SECTIONS = ['## Goal', '## Build', '## Done when'];
 const problems = [];
 const problem = (card, message) => problems.push(`${card}: ${message}`);
 
-function parseCard(file) {
-  const lines = readFileSync(join(root, 'tasks', file), 'utf8').split(/\r?\n/);
-  if (lines[0] !== '---') throw new Error('the card does not start with front matter (---)');
-  const end = lines.indexOf('---', 1);
-  if (end === -1) throw new Error('the front matter has no closing ---');
-  const data = {};
-  let list = null;
-  for (const line of lines.slice(1, end)) {
-    if (line.trim() === '') continue;
-    const item = line.match(/^ {2}- (\S.*)$/);
-    if (item) {
-      if (!list) throw new Error(`a list item without a list: "${line}"`);
-      data[list].push(item[1].trim());
-      continue;
-    }
-    const pair = line.match(/^([a-z_]+):(?: (.*))?$/);
-    if (!pair) throw new Error(`cannot read the line "${line}"`);
-    const [, key, raw = ''] = pair;
-    if (key in data) throw new Error(`${key} is set twice`);
-    const value = raw.trim();
-    list = null;
-    if (value === '') {
-      data[key] = [];
-      list = key;
-    } else if (value.startsWith('[')) {
-      if (!value.endsWith(']')) throw new Error(`${key} has an unclosed list`);
-      const inner = value.slice(1, -1).trim();
-      data[key] = inner === '' ? [] : inner.split(',').map((part) => part.trim());
-    } else {
-      data[key] = value;
-    }
-  }
-  return { data, body: lines.slice(end + 1) };
-}
-
-function isProtected(path) {
-  const segments = path.split('/');
-  const name = segments.at(-1);
-  return (
-    segments[0] === '.github' ||
-    segments[0] === 'tasks' ||
-    segments.includes('acceptance') ||
-    ['AGENTS.md', 'CODEOWNERS', 'package.json', 'package-lock.json'].includes(name)
-  );
-}
-
 function isPlainPath(path) {
   return !path.startsWith('/') && !path.includes('\\') && !/[*?[\]{}]/.test(path) && posix.normalize(path) === path && !path.split('/').includes('..');
 }
 
 // 1. Read and check every card on its own.
 const cards = new Map();
-for (const file of readdirSync(join(root, 'tasks')).filter((name) => name.endsWith('.md')).sort()) {
+for (const file of readdirSync(join(root, 'tasks')).sort()) {
+  if (!CARD_FILE_NAME.test(file)) {
+    problem(`tasks/${file}`, 'tasks/ may hold only card files like NB-01.md');
+    continue;
+  }
   const name = file.slice(0, -3);
   let parsed;
   try {
-    parsed = parseCard(file);
+    parsed = parseCard(readFileSync(join(root, 'tasks', file), 'utf8'));
   } catch (error) {
     problem(name, error.message);
     continue;
@@ -102,10 +62,11 @@ for (const file of readdirSync(join(root, 'tasks')).filter((name) => name.endsWi
   for (const path of data.allowed_paths) {
     if (!isPlainPath(path)) problem(name, `allowed path ${path} must be a plain relative path without wildcards`);
     else if (!path.startsWith(projectDir)) problem(name, `allowed path ${path} is outside ${projectDir}`);
-    else if (isProtected(path)) problem(name, `allowed path ${path} is a maintainer path`);
+    else if (isMaintainerPath(path, { ignoreCase: true })) problem(name, `allowed path ${path} is a maintainer path, at least when letter case is ignored`);
+    else if (unportableName(path)) problem(name, `allowed path ${path} has a name that Windows cannot check out`);
   }
 
-  const cardFiles = data.allowed_paths.filter((path) => !path.startsWith(`${projectDir}tests/`));
+  const cardFiles = filesOutsideTests(data);
   if (data.allowed_paths.length > 0 && cardFiles.length === 0) problem(name, 'the card has no allowed path outside tests/, so nothing marks it as started');
 
   if (data.acceptance_tests.length === 0) problem(name, 'acceptance_tests is empty');
@@ -143,9 +104,11 @@ for (const card of cards.values()) {
     if (dependency === card.id) problem(card.id, 'depends on itself');
     else if (!cards.has(dependency)) problem(card.id, `depends on ${dependency}, which has no card`);
   }
+  // Windows and macOS usually ignore case, so paths that differ only in case are the same file there.
   for (const path of card.allowed_paths) {
-    if (owners.has(path)) problem(card.id, `shares the allowed path ${path} with ${owners.get(path)}`);
-    else owners.set(path, card.id);
+    const owner = owners.get(path.toLowerCase());
+    if (!owner) owners.set(path.toLowerCase(), { id: card.id, path });
+    else problem(card.id, `shares the allowed path ${path} with ${owner.id}${owner.path === path ? '' : `, which lists it as ${owner.path}`}`);
   }
 }
 const state = new Map();

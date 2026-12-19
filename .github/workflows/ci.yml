@@ -1,0 +1,73 @@
+# Checks every pull request and every push to main.
+#
+# The trigger is pull_request, never pull_request_target: a pull request from a fork runs with a
+# read-only token and without secrets. The pull request description reaches the scripts only through
+# an environment variable and never becomes part of a shell command. Actions are pinned to a commit.
+#
+# The steps that run code from the pull request come last, so that code cannot change what the
+# earlier checks report. It can still fake the result of its own tests, and a pull request that
+# changes .github/ runs its own version of this workflow and its scripts. So CI catches mistakes,
+# and the maintainer reviews every pull request, every change to .github/ included.
+name: CI
+
+on:
+  pull_request:
+    # edited: a new description can name another card, so the checks run again.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request check compares the merge commit with its first parent, the base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Test the CI scripts
+        run: node --test ".github/scripts/*.test.mjs"
+
+      - name: Check what the pull request changes
+        id: task
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node .github/scripts/check-pr.mjs
+
+      - name: Check the JavaScript syntax
+        run: node .github/scripts/check-syntax.mjs
+
+      - name: Check the task cards and their acceptance tests
+        run: node .github/scripts/check-cards.mjs
+
+      - name: Run the tests of every project
+        env:
+          ACCEPTANCE_TASK: ${{ steps.task.outputs.task }}
+        # node --test directly, the same command as npm test: npm would read settings such as
+        # script-shell from .npmrc files.
+        run: |
+          status=0
+          for project in projects/*/; do
+            echo "::group::Tests of ${project//[^[:alnum:]._\/-]/_}"
+            (cd "$project" && node --test --test-timeout=15000 "tests/**/*.test.js") || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
