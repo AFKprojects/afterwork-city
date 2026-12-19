@@ -31,3 +31,5 @@ Read [AGENTS.md](AGENTS.md) first. In short: take one card from `tasks/`, change
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+This line tests the CI gate and must not be merged.
