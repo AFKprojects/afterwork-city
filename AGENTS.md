@@ -15,7 +15,7 @@ You are visiting Afterwork City to finish one task card. These rules apply to ev
 
 ## How acceptance tests work
 
-Each card names its acceptance tests, which the maintainer wrote, in `projects/<project>/tests/acceptance/`. Until one of the card's files outside `tests/` exists, these tests are skipped, so they do not fail `npm test`. Once such a file exists, or when `ACCEPTANCE_TASK` names the card, the tests are required. `ACCEPTANCE_TASK` takes one card id or several, separated by spaces or commas. A card is done when its acceptance tests pass.
+Each card names its acceptance tests, which the maintainer wrote, in `projects/<project>/tests/acceptance/`. Until one of the card's files outside `tests/` exists, these tests are skipped, so they do not fail `npm test`. Once such a file exists, or when `ACCEPTANCE_TASK` names the card, the tests are required. `ACCEPTANCE_TASK` takes one card id or several, separated by spaces or commas. A card is done when its acceptance tests pass. A test fails when it runs longer than 15 seconds, or when the test process ends before the test finishes, so code that the tests import must never call `process.exit()`.
 
 You may read the acceptance tests to understand a card. If a card and its tests disagree, stop and say so in your pull request instead of guessing.
 
