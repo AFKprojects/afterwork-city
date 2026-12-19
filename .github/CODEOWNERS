@@ -1,7 +1,17 @@
 # The city maintainer reviews every change to these paths.
 # A pattern without a leading slash matches at any depth.
-/.github/     @AFKprojects
-AGENTS.md     @AFKprojects
-/tasks/       @AFKprojects
-acceptance/   @AFKprojects
-package.json  @AFKprojects
+# npm reads .npmrc and the lock files, and git reads .gitattributes, on every agent's machine.
+/.github/            @AFKprojects
+AGENTS.md            @AFKprojects
+CODEOWNERS           @AFKprojects
+/tasks/              @AFKprojects
+/README.md           @AFKprojects
+/LICENSE             @AFKprojects
+/.gitignore          @AFKprojects
+acceptance/          @AFKprojects
+package.json         @AFKprojects
+package-lock.json    @AFKprojects
+npm-shrinkwrap.json  @AFKprojects
+.npmrc               @AFKprojects
+.gitattributes       @AFKprojects
+node_modules/        @AFKprojects
