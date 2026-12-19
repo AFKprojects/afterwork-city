@@ -4,7 +4,9 @@
 // cycles and at least one acceptance test in an acceptance/ folder. Each card owns its files: no two
 // cards share an allowed path. A card's files are its allowed paths outside tests/, and its acceptance
 // tests must watch exactly those. The acceptance tests of a card whose files do not exist yet must all
-// fail, so a card cannot count as done before someone does it. A card whose files exist must pass.
+// fail, so a card cannot count as done before someone does it. A card whose files exist must pass
+// every one of its tests by name: the checker lists them first without running any code under test,
+// so tests that vanish, for example because that code ends the process early, do not count as passing.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
@@ -159,30 +161,79 @@ function visit(id, chain) {
 }
 for (const id of cards.keys()) visit(id, []);
 
-// 3. Run the acceptance tests of each card as required tests.
+// 3. Run the acceptance tests of each card twice: first only to list them (ACCEPTANCE_LIST=1 skips
+// every test, so no code under test runs), then as required tests. A started card must pass every
+// listed test by its name.
+const RUN_TIMEOUT_MS = 120_000;
+function runAcceptanceTests(projectRoot, files, env) {
+  const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-timeout=15000', ...files], {
+    cwd: projectRoot,
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+    timeout: RUN_TIMEOUT_MS,
+  });
+  // Read only the result lines of top-level tests. Subtests are indented, and the runner turns
+  // anything the code under test prints into comments that start with #. Names stay escaped as TAP
+  // writes them, the same way in both runs.
+  const results = [];
+  for (const line of (run.stdout ?? '').split(/\r?\n/)) {
+    const match = line.match(/^(ok|not ok) \d+ - ((?:[^#\\]|\\.)*?)(?: # (\w+).*)?$/);
+    if (match) results.push({ ok: match[1] === 'ok', name: match[2], directive: (match[3] ?? '').toUpperCase() });
+  }
+  return { status: run.status, stderr: run.stderr ?? '', timedOut: run.error?.code === 'ETIMEDOUT', results };
+}
+
 const rows = [];
 for (const card of cards.values()) {
   const projectRoot = join(root, card.projectDir);
-  const tests = card.acceptance_tests.map((path) => path.slice(card.projectDir.length));
-  if (!tests.every((path) => existsSync(join(projectRoot, path)))) continue;
+  const files = card.acceptance_tests.map((path) => path.slice(card.projectDir.length));
+  if (!files.every((path) => existsSync(join(projectRoot, path)))) continue;
   const started = card.cardFiles.some((path) => existsSync(join(root, path)));
-  const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...tests], {
-    cwd: projectRoot,
-    env: { ...process.env, ACCEPTANCE_TASK: card.id },
-    encoding: 'utf8',
-    timeout: 300_000,
-  });
-  const count = (label) => Number((run.stdout?.match(new RegExp(`^# ${label} (\\d+)$`, 'm')) ?? [])[1] ?? NaN);
-  const [pass, fail, skipped] = ['pass', 'fail', 'skipped'].map(count);
-  if ([pass, fail, skipped].some(Number.isNaN)) {
-    problem(card.id, `the acceptance tests did not report a result (exit code ${run.status})\n${run.stderr ?? ''}`);
+
+  const listed = runAcceptanceTests(projectRoot, files, { ACCEPTANCE_TASK: card.id, ACCEPTANCE_LIST: '1' });
+  const expected = listed.results.map(({ name }) => name);
+  if (listed.timedOut || listed.status !== 0 || listed.results.some(({ ok, directive }) => !ok || directive !== 'SKIP')) {
+    problem(card.id, `the acceptance tests could not be listed without running them (exit code ${listed.status})\n${listed.stderr}`);
     continue;
   }
-  if (pass + fail === 0) problem(card.id, 'the acceptance tests contain no tests');
-  if (skipped > 0) problem(card.id, `${skipped} acceptance tests were skipped although ACCEPTANCE_TASK names the card`);
-  if (!started && pass > 0) problem(card.id, `${pass} acceptance tests pass although none of the card's files exist`);
-  if (started && fail > 0) problem(card.id, `the card's files exist but ${fail} acceptance tests fail`);
-  rows.push([card.id, card.risk, card.depends_on.join(', ') || '-', started && fail === 0 ? 'done' : started ? 'broken' : 'open', `${pass} pass, ${fail} fail`]);
+  if (expected.length === 0) {
+    problem(card.id, 'the acceptance tests contain no tests');
+    continue;
+  }
+  if (new Set(expected).size !== expected.length) {
+    problem(card.id, 'two acceptance tests have the same name');
+    continue;
+  }
+
+  const before = problems.length;
+  const result = runAcceptanceTests(projectRoot, files, { ACCEPTANCE_TASK: card.id, ACCEPTANCE_LIST: '' });
+  const outcomes = expected.map((name) => {
+    const lines = result.results.filter((line) => line.name === name);
+    if (lines.length !== 1) return 'unreported';
+    if (lines[0].directive === 'SKIP' || lines[0].directive === 'TODO') return 'skipped';
+    return lines[0].ok ? 'passed' : 'failed';
+  });
+  const count = (outcome) => outcomes.filter((value) => value === outcome).length;
+  const passed = count('passed');
+  const others = result.results.filter(({ name }) => !expected.includes(name));
+  if (result.timedOut) {
+    problem(card.id, `the acceptance tests did not finish within ${RUN_TIMEOUT_MS / 1000} s`);
+  } else if (count('skipped') > 0) {
+    problem(card.id, `${count('skipped')} acceptance tests were skipped or marked todo although ACCEPTANCE_TASK names the card`);
+  } else if (!started && passed > 0) {
+    problem(card.id, `${passed} acceptance tests pass although none of the card's files exist`);
+  } else if (started && passed !== expected.length) {
+    const reasons = [];
+    if (count('failed') > 0) reasons.push(`${count('failed')} failed`);
+    if (count('unreported') > 0) reasons.push(`${count('unreported')} did not report one result, for example because the test process ended early`);
+    problem(card.id, `the card's files exist but only ${passed} of its ${expected.length} acceptance tests passed: ${reasons.join(' and ')}`);
+  } else if (started && others.length > 0) {
+    problem(card.id, `the test run reported results that are not tests of the card, such as ${others[0].name}`);
+  } else if (started && result.status !== 0) {
+    problem(card.id, `all acceptance tests passed but the test process exited with code ${result.status}`);
+  }
+  const cardState = problems.length > before ? 'broken' : started ? 'done' : 'open';
+  rows.push([card.id, card.risk, card.depends_on.join(', ') || '-', cardState, `${passed}/${expected.length} pass`]);
 }
 
 const header = ['card', 'risk', 'depends on', 'state', 'acceptance tests'];
